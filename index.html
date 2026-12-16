@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Daily Equilibrium</title>
+<style>
+  :root {
+    --paper: #f9e9dc; --panel: #fff6ee; --ink: #2a2320; --soft: #6b5a50;
+    --rule: #cbb3a2; --demand: #1c5a9c; --supply: #b0382a; --good: #26704a;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 17px/1.5 Georgia, serif; }
+  main, header { max-width: 1060px; margin: 0 auto; padding: 0 20px; }
+  header { text-align: center; padding-top: 24px; }
+  h1 { font-size: clamp(2rem, 6vw, 3.7rem); line-height: 1.05; margin: 0 0 8px; }
+  header p { margin: 0; padding: 6px 0; border-top: 1px solid var(--ink); border-bottom: 3px double var(--ink); }
+  nav { display: flex; justify-content: center; gap: 10px; margin: 18px 0; }
+  button, select { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--ink); padding: 10px 14px; border-radius: 3px; }
+  button { cursor: pointer; }
+  button:hover:not(:disabled) { background: #f1d8c5; }
+  button:focus-visible, select:focus-visible, input:focus-visible { outline: 3px solid var(--demand); outline-offset: 2px; }
+  button[aria-pressed="true"], .primary { background: var(--ink); color: var(--paper); }
+  button[aria-pressed="true"]:hover:not(:disabled), .primary:hover:not(:disabled) { background: #4a3d37; }
+  .layout { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; padding-bottom: 40px; }
+  .layout > * { min-width: 0; }
+  @media (max-width: 760px) { .layout { grid-template-columns: 1fr; } }
+  h2 { font-size: 1.75rem; line-height: 1.2; margin: 6px 0 12px; }
+  .meta { color: var(--soft); margin: 0; }
+  .choices { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 16px 0; }
+  .choices .right { background: var(--good); color: white; opacity: 1; }
+  .choices .wrong { background: var(--supply); color: white; opacity: 1; }
+  button:disabled { cursor: default; opacity: .55; }
+  #feedback { min-height: 130px; }
+  svg { width: 100%; height: auto; background: var(--panel); border: 1px solid var(--rule); }
+  svg text { font: 14px Georgia, serif; fill: var(--ink); }
+  label { display: block; margin: 0 0 16px; }
+  input[type=range] { width: 100%; accent-color: var(--ink); }
+  output { float: right; font-variant-numeric: tabular-nums; }
+  table { width: 100%; border-collapse: collapse; margin-top: 12px; font-variant-numeric: tabular-nums; }
+  th { text-align: left; font-weight: normal; }
+  td { text-align: right; font-weight: bold; }
+  th, td { border-bottom: 1px solid var(--rule); padding: 6px 0; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>The Daily Equilibrium</h1>
+  <p>Read the news. Call the curve. Move the market.</p>
+</header>
+<main>
+  <nav aria-label="Mode">
+    <button id="tabGame" aria-pressed="true">Play the news</button>
+    <button id="tabLab" aria-pressed="false">Policy lab</button>
+  </nav>
+  <div class="layout">
+    <section id="game">
+      <p class="meta" id="status"></p>
+      <h2 id="headline"></h2>
+      <p id="prompt"></p>
+      <div class="choices" id="choices"></div>
+      <div id="feedback" aria-live="polite"></div>
+      <button class="primary" id="next" hidden>Next headline</button>
+    </section>
+
+    <section id="lab" hidden>
+      <h2>Run your own market</h2>
+      <label>Demand shift <output id="dOut"></output>
+        <input type="range" id="dShift" min="-30" max="30" value="0"></label>
+      <label>Supply shift <output id="sOut"></output>
+        <input type="range" id="sShift" min="-20" max="20" value="0"></label>
+      <label>Policy<br>
+        <select id="policy">
+          <option value="none">No intervention</option>
+          <option value="tax">Per-unit tax</option>
+          <option value="ceiling">Price ceiling</option>
+          <option value="floor">Price floor</option>
+        </select></label>
+      <label id="valueLabel"><span id="valueName"></span> <output id="vOut"></output>
+        <input type="range" id="value" min="0" max="100" value="20"></label>
+      <p id="note" aria-live="polite"></p>
+      <button id="reset">Reset market</button>
+    </section>
+
+    <section>
+      <svg id="chart" viewBox="0 0 480 420" role="img" aria-label="Supply and demand graph"></svg>
+      <table><tbody id="results"></tbody></table>
+    </section>
+  </div>
+</main>
+
+<script>
+/* ---------- 1. Economics ----------
+   Demand: P = a - Q      Supply: P = c + Q
+   A demand increase raises a. A supply increase lowers c. */
+function solveMarket({ demand = 0, supply = 0, policy = "none", value = 0 }) {
+  const a = 100 + demand, c = 20 - supply;
+  const freeQ = (a - c) / 2, freeP = a - freeQ;
+  let q = freeQ, buyerPrice = freeP, sellerPrice = freeP, revenue = 0, gap = 0;
+
+  if (policy === "tax") {
+    q = Math.max(0, (a - c - value) / 2);
+    buyerPrice = a - q;
+    sellerPrice = buyerPrice - value;
+    revenue = value * q;
+  }
+  const binding = (policy === "ceiling" && value < freeP) || (policy === "floor" && value > freeP);
+  if (binding) {
+    const demanded = Math.max(0, a - value), supplied = Math.max(0, value - c);
+    q = Math.min(demanded, supplied);   // the short side of the market decides
+    gap = Math.abs(demanded - supplied);
+    buyerPrice = sellerPrice = value;
+  }
+  return {
+    a, c, q, buyerPrice, sellerPrice, freeQ, freeP, revenue, gap, binding,
+    consumerSurplus: q ? (a - buyerPrice) * q - q * q / 2 : 0,
+    producerSurplus: q ? (sellerPrice - c) * q - q * q / 2 : 0,
+    deadweightLoss: (freeQ - q) ** 2
+  };
+}
+
+/* ---------- 2. Headlines ---------- */
+const CHOICES = {
+  "demand+": "Demand increases", "demand-": "Demand decreases",
+  "supply+": "Supply increases", "supply-": "Supply decreases"
+};
+const EFFECTS = {
+  "demand+": "Price rises and quantity rises.", "demand-": "Price falls and quantity falls.",
+  "supply+": "Price falls and quantity rises.", "supply-": "Price rises and quantity falls."
+};
+const NEWS = [
+  ["coffee", "Frost wipes out a third of the coffee harvest", "supply-", "Bad weather leaves growers with less to sell at every price."],
+  ["umbrellas", "Forecasters predict the rainiest spring in decades", "demand+", "Buyers want more umbrellas at every price."],
+  ["e-bikes", "New battery design halves the cost of building e-bikes", "supply+", "Cheaper production makes firms willing to sell more at every price."],
+  ["butter", "Margarine price collapses overnight", "demand-", "Margarine is a substitute, so some butter buyers switch."],
+  ["hot dog buns", "Hot dogs go on sale across the country", "demand+", "Buns are a complement. More hot dogs means more buns."],
+  ["pizza", "Cheese prices double", "supply-", "Cheese is an input, so each pizza costs more to make."],
+  ["instant noodles", "Incomes jump, and shoppers trade up to fresher food", "demand-", "Here noodles are an inferior good: demand falls as income rises."],
+  ["headphones", "Shoppers expect headphone prices to soar next month", "demand+", "Expecting higher prices later pulls purchases forward to today."],
+  ["food trucks", "City scraps its costly permit, and dozens of food trucks open", "supply+", "More sellers entering the market increases supply."],
+  ["printers", "Ink cartridge prices triple", "demand-", "Ink is a complement, so owning a printer becomes less attractive."],
+  ["strawberries", "Robot pickers slash harvesting costs", "supply+", "Better technology lowers the cost of each basket."],
+  ["bread", "Bakers win a large wage increase", "supply-", "Labour is an input, so baking costs more."]
+];
+
+/* ---------- 3. Chart ---------- */
+const $ = id => document.getElementById(id);
+const X = q => 50 + q * 4, Y = p => 380 - p * 2.7;
+const line = (x1, y1, x2, y2, color, extra = "") =>
+  `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${color}" stroke-width="3" ${extra}/>`;
+const shape = (points, color) =>
+  `<polygon points="${points.map(([q, p]) => X(q) + "," + Y(p)).join(" ")}" fill="${color}" opacity=".2"/>`;
+
+function drawCurves(a, c, extra = "") {
+  const dEnd = Math.min(100, a), sEnd = 100;
+  return line(X(0), Y(a), X(dEnd), Y(a - dEnd), "var(--demand)", extra) +
+         line(X(0), Y(c), X(sEnd), Y(c + sEnd), "var(--supply)", extra);
+}
+function draw(state, showAreas) {
+  const m = solveMarket(state);
+  let s = `<line x1="50" y1="20" x2="50" y2="380" stroke="var(--ink)"/>
+    <line x1="50" y1="380" x2="460" y2="380" stroke="var(--ink)"/>
+    <text x="10" y="18">Price</text><text x="395" y="408">Quantity</text>`;
+  if (showAreas) {
+    const { a, c, q, buyerPrice: pb, sellerPrice: ps } = m;
+    s += shape([[0, a], [q, a - q], [q, pb], [0, pb]], "var(--demand)");
+    s += shape([[0, c], [q, c + q], [q, ps], [0, ps]], "var(--supply)");
+    if (m.revenue) s += shape([[0, pb], [q, pb], [q, ps], [0, ps]], "var(--good)");
+    if (m.deadweightLoss > .01) s += shape([[q, a - q], [m.freeQ, m.freeP], [q, c + q]], "#000");
+  }
+  if (state.demand || state.supply) s += drawCurves(100, 20, 'stroke-dasharray="4 6" opacity=".35"');
+  s += drawCurves(m.a, m.c);
+  if (state.policy === "ceiling" || state.policy === "floor")
+    s += line(X(0), Y(state.value), X(100), Y(state.value), "var(--ink)", 'stroke-dasharray="9 5"');
+  const dq = Math.min(92, m.a - 6);
+  s += `<text x="${X(dq) + 8}" y="${Y(m.a - dq) - 8}">D</text><text x="${X(96)}" y="${Y(m.c + 96) - 10}">S</text>`;
+  s += `<circle cx="${X(m.q)}" cy="${Y(m.buyerPrice)}" r="6" fill="var(--ink)"/>`;
+  $("chart").innerHTML = s;
+
+  const rows = [["Quantity traded", m.q]];
+  if (state.policy === "tax") rows.push(["Buyers pay", m.buyerPrice], ["Sellers keep", m.sellerPrice]);
+  else rows.unshift(["Price", m.buyerPrice]);
+  if (showAreas) {
+    rows.push(["Consumer surplus", m.consumerSurplus], ["Producer surplus", m.producerSurplus]);
+    if (state.policy === "tax") rows.push(["Tax revenue", m.revenue]);
+    rows.push(["Deadweight loss", m.deadweightLoss]);
+  }
+  $("results").innerHTML = rows.map(([k, v]) => `<tr><th scope="row">${k}</th><td>${v.toFixed(1)}</td></tr>`).join("");
+  return m;
+}
+
+/* ---------- 4. Game ---------- */
+const ROUNDS = 8;
+let deck, round, score, streak, answered, animation, mode = "game";
+let gameState = { demand: 0, supply: 0 };
+
+function shuffle(list) {
+  const copy = [...list];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+function startGame() {
+  deck = shuffle(NEWS).slice(0, ROUNDS);
+  round = score = streak = 0;
+  showRound();
+}
+function updateStatus() {
+  $("status").textContent = `Headline ${round + 1} of ${ROUNDS} · Score ${score} · Streak ${streak}`;
+}
+function showRound() {
+  cancelAnimationFrame(animation);
+  answered = false;
+  gameState = { demand: 0, supply: 0 };
+  const [market, headline] = deck[round];
+  updateStatus();
+  $("headline").textContent = headline;
+  $("prompt").textContent = `What happens in the market for ${market}?`;
+  $("feedback").innerHTML = "";
+  $("next").hidden = true;
+  $("choices").innerHTML = Object.entries(CHOICES)
+    .map(([key, text]) => `<button data-key="${key}">${text}</button>`).join("");
+  draw(gameState, false);
+}
+function answer(key) {
+  if (answered) return;
+  answered = true;
+  const [, , correct, why] = deck[round];
+  const won = key === correct;
+  if (won) { score++; streak++; } else streak = 0;
+  for (const b of $("choices").children) {
+    b.disabled = true;
+    if (b.dataset.key === correct) b.className = "right";
+    else if (b.dataset.key === key) b.className = "wrong";
+  }
+  updateStatus();
+  $("feedback").innerHTML = `<p><strong>${won ? "Good call." : "Not this time. " + CHOICES[correct] + "."}</strong> ${why} ${EFFECTS[correct]}</p>`;
+  $("next").textContent = round === ROUNDS - 1 ? "See final score" : "Next headline";
+  $("next").hidden = false;
+  $("next").focus({ preventScroll: true });
+  const curve = correct.slice(0, 6), size = (curve === "demand" ? 26 : 20) * (correct[6] === "+" ? 1 : -1);
+  animateShift(curve, size);
+}
+function animateShift(curve, size) {
+  const duration = matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 800;
+  const start = performance.now();
+  function frame(now) {
+    const t = duration ? Math.min(1, Math.max(0, (now - start) / duration)) : 1;
+    gameState[curve] = size * (1 - (1 - t) ** 3);
+    if (mode === "game") draw(gameState, false);
+    if (t < 1) animation = requestAnimationFrame(frame);
+  }
+  animation = requestAnimationFrame(frame);
+}
+function nextRound() {
+  if (round >= ROUNDS) return startGame();
+  round++;
+  if (round < ROUNDS) return showRound();
+  const verdict = score === ROUNDS ? "Markets fear you." : score >= 6 ? "Sharp instincts." : score >= 4 ? "A solid first edition." : "Time for a reprint.";
+  $("status").textContent = "Final edition";
+  $("headline").textContent = `You called ${score} of ${ROUNDS}. ${verdict}`;
+  $("prompt").textContent = "Tip: first ask whether the news affects buyers or sellers. Then pick the direction.";
+  $("choices").innerHTML = $("feedback").innerHTML = "";
+  $("next").textContent = "Play again";
+}
+$("choices").addEventListener("click", e => { if (e.target.dataset.key) answer(e.target.dataset.key); });
+$("next").addEventListener("click", nextRound);
+
+/* ---------- 5. Policy lab ---------- */
+function updateLab() {
+  const state = { demand: +$("dShift").value, supply: +$("sShift").value, policy: $("policy").value, value: +$("value").value };
+  $("dOut").textContent = state.demand;
+  $("sOut").textContent = state.supply;
+  $("vOut").textContent = state.value;
+  $("valueLabel").hidden = state.policy === "none";
+  $("valueName").textContent = state.policy === "tax" ? "Tax per unit" : "Controlled price";
+  const m = draw(state, true);
+  let note = "The market clears: quantity demanded equals quantity supplied.";
+  if (state.policy === "tax") note = state.value ? "The tax puts a wedge between what buyers pay and what sellers keep." : "Raise the tax to see its effect.";
+  else if (m.binding) note = `The control is binding, creating a ${state.policy === "ceiling" ? "shortage" : "surplus"} of ${m.gap.toFixed(0)} units.`;
+  else if (state.policy !== "none") note = `This ${state.policy} isn't binding. Set it ${state.policy === "ceiling" ? "below" : "above"} ${m.freeP.toFixed(0)} to change the market.`;
+  $("note").textContent = note;
+}
+$("policy").addEventListener("change", () => {
+  $("value").value = { none: 20, tax: 20, ceiling: 45, floor: 75 }[$("policy").value];
+  updateLab();
+});
+["dShift", "sShift", "value"].forEach(id => $(id).addEventListener("input", updateLab));
+$("reset").addEventListener("click", () => {
+  $("dShift").value = $("sShift").value = 0;
+  $("policy").value = "none";
+  updateLab();
+});
+
+function setMode(next) {
+  mode = next;
+  $("game").hidden = mode !== "game";
+  $("lab").hidden = mode !== "lab";
+  $("tabGame").setAttribute("aria-pressed", mode === "game");
+  $("tabLab").setAttribute("aria-pressed", mode === "lab");
+  if (mode === "lab") updateLab(); else draw(gameState, false);
+}
+$("tabGame").addEventListener("click", () => setMode("game"));
+$("tabLab").addEventListener("click", () => setMode("lab"));
+startGame();
+</script>
+</body>
+</html>
